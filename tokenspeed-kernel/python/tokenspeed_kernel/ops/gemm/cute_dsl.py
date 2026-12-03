@@ -23,6 +23,7 @@ from __future__ import annotations
 import functools
 
 import torch
+from tokenspeed_kernel._optional import has_optional_package
 from tokenspeed_kernel.compile_monitor import is_serving
 from tokenspeed_kernel.ops.gemm.flashinfer import cublas_fp8_gemm
 from tokenspeed_kernel.platform import (
@@ -43,6 +44,53 @@ from tokenspeed_kernel.thirdparty.cute_dsl.skinny_gemm import (
     SkinnyGemmConfig,
     shape_dynamic_skinny_gemm,
 )
+
+if current_platform().is_nvidia and has_optional_package(
+    "quack", "quack.epilogue", "quack.epilogue.frontend"
+):
+
+    @register_kernel(
+        "gemm",
+        "linear_add3",
+        name="cute_dsl_linear_add3",
+        solution="cute_dsl",
+        capability=CapabilityRequirement(
+            min_arch_version=ArchVersion(10, 3),
+            max_arch_version=ArchVersion(10, 3),
+            vendors=frozenset({"nvidia"}),
+        ),
+        signatures=format_signatures(
+            ("hidden_states", "weight", "prefix", "shared_output"),
+            "dense",
+            {torch.bfloat16},
+        ),
+        priority=Priority.SPECIALIZED,
+        traits={
+            "m_min": frozenset({4096}),
+            "n_min": frozenset({1024}),
+            "k_min": frozenset({1024}),
+            "n_align": frozenset({8}),
+            "k_align": frozenset({8}),
+            "inputs_aligned": frozenset({True}),
+        },
+    )
+    def cute_dsl_linear_add3(
+        hidden_states: torch.Tensor,
+        weight: torch.Tensor,
+        prefix: torch.Tensor,
+        shared_output: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return BF16 ``prefix + bf16(hidden_states @ weight.T) + shared_output``.
+
+        The residual additions use FP32. Inputs have unit inner strides and
+        16-byte-aligned pointers and row strides; leading strides may differ.
+        """
+        from tokenspeed_kernel.thirdparty.cute_dsl.linear_add3 import linear_add3
+
+        return linear_add3(
+            hidden_states, weight, prefix, shared_output, enable_pdl=pdl_enabled()
+        )
+
 
 # ===-----------------------------------------------------------------------===#
 # Per-tensor FP8 GEMV (M == 1): CuTe DSL skinny GEMM (NVIDIA SM100+)

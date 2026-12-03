@@ -26,16 +26,72 @@ import tokenspeed_kernel.ops.gemm as kimi3
 import torch
 from tokenspeed_kernel.platform import current_platform
 from tokenspeed_kernel.thirdparty.cute_dsl import skinny_gemm
+from utils import assert_no_cute_compile
 
 
 def _is_add3_arch() -> bool:
-    # _SKINNY_ADD3_CONFIGS stores sm103-tuned TILE CONFIGS, not just a backend choice, so
-    # it stays gated where it was swept -- mirrors _skinny_add3_arch_supported. Widening
-    # it would run another architecture's tuning parameters unmeasured.
+    # Add3 tile configurations are qualified on SM103.
     return (
         current_platform().vendor == "nvidia"
         and torch.cuda.get_device_capability() == (10, 3)
     )
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not _is_add3_arch(),
+    reason="large BF16 add3 is measured for sm103",
+)
+@pytest.mark.parametrize("m", [4096, 5123])
+@pytest.mark.parametrize("strided", [False, True])
+def test_prefill_add3_preserves_projection_rounding(m, strided):
+    torch.manual_seed(m)
+    n, k = 4096, 1024
+    extra = 128 if strided else 0
+    x = torch.randn(m, k + extra, device="cuda", dtype=torch.bfloat16)[:, :k]
+    weight = torch.randn(n, k + extra, device="cuda", dtype=torch.bfloat16)[:, :k]
+    prefix = torch.randn(m, n + extra, device="cuda", dtype=torch.bfloat16)[:, :n]
+    shared = torch.randn_like(prefix)
+    expected = kimi3.kimi3_latent_projection_add3(
+        x, weight, prefix, shared, solution="composed"
+    )
+    for solution in ("cute_dsl", "auto"):
+        result = kimi3.kimi3_latent_projection_add3(
+            x, weight, prefix, shared, solution=solution
+        )
+        torch.testing.assert_close(result, expected, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not _is_add3_arch(),
+    reason="large BF16 add3 is measured for sm103",
+)
+def test_prefill_add3_reuses_code_and_replays_changed_inputs():
+    torch.manual_seed(718)
+    n, k = 4096, 1024
+    x = torch.randn(5123, k, device="cuda", dtype=torch.bfloat16)
+    weight = torch.randn(n, k, device="cuda", dtype=torch.bfloat16)
+    prefix = torch.randn(5123, n, device="cuda", dtype=torch.bfloat16)
+    shared = torch.randn_like(prefix)
+    kimi3.kimi3_latent_projection_add3(
+        x[:4096], weight, prefix[:4096], shared[:4096], solution="cute_dsl"
+    )
+    with assert_no_cute_compile():
+        kimi3.kimi3_latent_projection_add3(
+            x, weight, prefix, shared, solution="cute_dsl"
+        )
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            result = kimi3.kimi3_latent_projection_add3(
+                x, weight, prefix, shared, solution="cute_dsl"
+            )
+    x.mul_(0.5)
+    prefix.add_(0.25)
+    graph.replay()
+    torch.cuda.synchronize()
+    expected = kimi3.kimi3_latent_projection_add3(
+        x, weight, prefix, shared, solution="composed"
+    )
+    torch.testing.assert_close(result, expected, atol=0, rtol=0)
 
 
 @pytest.mark.skipif(

@@ -3802,10 +3802,11 @@ def kimi3_latent_projection_add3(
             it holds a measured win (sm103, M <= 2), the fused row-CTA GEMV
             for other one-token execution, the fused MFMA epilogue for CDNA4
             decode batches (2 <= M <= 32), the fused WMMA epilogue for CDNA5
-            batches of 2 to 64 rows, and otherwise composes the
+            batches of 2 to 64 rows, and the registered CuTe DSL epilogue for
+            large SM103 BF16 batches. Other inputs compose the
             registered projection and add kernels. ``"rowcta_gemv"``, ``"skinny_add3"``,
             ``"gluon_mfma_add3"``, ``"gluon_wmma_add3"``,
-            ``"triton_wmma_add3"``, and ``"composed"`` force an implementation.
+            ``"triton_wmma_add3"``, ``"cute_dsl"``, and ``"composed"`` force an implementation.
 
     Returns:
         ``prefix + hidden_states @ weight.T + shared_output`` shaped ``[M, N]``.
@@ -3840,6 +3841,7 @@ def kimi3_latent_projection_add3(
         "gluon_mfma_add3",
         "gluon_wmma_add3",
         "triton_wmma_add3",
+        "cute_dsl",
         "composed",
     }:
         raise ValueError(f"unknown Kimi K3 projection-add3 solution {solution!r}")
@@ -3902,6 +3904,35 @@ def kimi3_latent_projection_add3(
             ).to(hidden_states.dtype)
     elif eps is not None:
         raise ValueError("Kimi K3 RMSNorm epsilon requires a norm weight")
+
+    if solution == "cute_dsl" or (solution == "auto" and m >= 4096):
+        inputs = (hidden_states, weight, prefix, shared_output)
+        try:
+            kernel = select_kernel(
+                "gemm",
+                "linear_add3",
+                dense_format_signature(
+                    ("hidden_states", "weight", "prefix", "shared_output"),
+                    tuple(tensor.dtype for tensor in inputs),
+                ),
+                traits={
+                    "m": m,
+                    "n": n,
+                    "k": k,
+                    "inputs_aligned": all(
+                        tensor.stride(1) == 1
+                        and tensor.stride(0) % 8 == 0
+                        and tensor.data_ptr() % 16 == 0
+                        for tensor in inputs
+                    ),
+                },
+                solution=None if solution == "auto" else solution,
+            )
+        except NoKernelFoundError:
+            if solution != "auto":
+                raise
+        else:
+            return kernel(hidden_states, weight, prefix, shared_output)
 
     if solution == "auto":
         autotune_bf16_gemm(hidden_states, weight)
@@ -4693,6 +4724,7 @@ def kimi3_router_projection(
 import tokenspeed_kernel.numerics.torch.gemm  # noqa: E402,F401
 import tokenspeed_kernel.ops.gemm.cuda  # noqa: E402,F401
 import tokenspeed_kernel.ops.gemm.deepgemm  # noqa: E402,F401
+import tokenspeed_kernel.ops.gemm.composed  # noqa: E402,F401
 import tokenspeed_kernel.ops.gemm.cute_dsl  # noqa: E402,F401
 import tokenspeed_kernel.ops.gemm.flashinfer  # noqa: E402,F401
 import tokenspeed_kernel.ops.gemm.gluon  # noqa: E402,F401

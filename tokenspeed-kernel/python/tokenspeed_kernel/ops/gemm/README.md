@@ -3,6 +3,20 @@
 TRT-LLM's DeepSeek V3 fused-A projection and cuBLASLt NVFP4 GEMM provider are
 built into tokenspeed-kernel's CUDA extension, adapted from TensorRT-LLM.
 
+## BF16 projection with two residuals
+
+`kimi3_latent_projection_add3` selects the registered CuTe DSL `linear_add3`
+epilogue on SM103 for BF16 matrices with at least 4,096 rows and N/K of at
+least 1,024. N/K must be divisible by eight; input pointers and leading
+strides must be 16-byte aligned, with unit inner strides. Row-strided inputs
+are read directly. Other inputs retain the composed or decode implementations;
+`solution="cute_dsl"` requires compatible inputs explicitly.
+
+The epilogue rounds the GEMM to BF16 before adding the two residuals in FP32
+and rounding the result once. Quack's symbolic GEMM signatures keep row counts
+and strides out of the compiled specialization, and the ordinary transient
+output is the only allocation this adapter owns.
+
 ## Blackwell block-FP8 automatic selection
 
 For standard FP32-scaled 128x128 block-FP8 GEMM on SM10x, automatic selection
