@@ -31,6 +31,7 @@ from tokenspeed_kernel.registry import KernelRegistry
 from tokenspeed_kernel.selection import (
     KernelPlan,
     NoKernelFoundError,
+    SelectedKernel,
     select_kernel,
     spec_matches_traits,
 )
@@ -144,11 +145,54 @@ def _blockscaled_signature_and_scales(
 
 
 LSE_LN = math.log2(math.e)
+_FP8_QUERY_MIN_ROWS = 4096
 
 
 # ===-----------------------------------------------------------------------===#
 # MLA Kernels
 # ===-----------------------------------------------------------------------===#
+
+
+def select_mla_query_fp8_kernel(
+    query: torch.Tensor, weight: torch.Tensor, rope_dim: int
+) -> SelectedKernel | None:
+    """Select fused absorbed-query FP8 production, or leave projection separate.
+
+    ``query`` is the packed BF16 head projection ``[tokens, heads * (input +
+    rope)]``; ``weight`` is ``[heads, latent, input]``. The selected operation
+    returns an FP8 query with a valid NoPE prefix and a BF16 view of the raw
+    RoPE part. Its caller must finish those rows through the NoPE prologue.
+    Small batches retain their existing projection and quantization kernels.
+    """
+    if query.shape[0] < _FP8_QUERY_MIN_ROWS:
+        return None
+    heads, latent_dim, input_dim = weight.shape
+    if query.ndim != 2 or query.shape[1] != heads * (input_dim + rope_dim):
+        raise ValueError("Packed query width does not match its absorption weight")
+    aligned = (
+        query.stride(1) == 1
+        and query.stride(0) % 8 == 0
+        and (input_dim + rope_dim) % 8 == 0
+        and (latent_dim + rope_dim) % 16 == 0
+        and query.data_ptr() % 16 == 0
+        and weight.data_ptr() % 16 == 0
+    )
+    try:
+        return select_kernel(
+            "attention",
+            "mla_project_query_fp8",
+            _attention_format_signature(query=query, weight=weight),
+            traits={
+                "batch_size": query.shape[0],
+                "num_q_heads": heads,
+                "input_dim": input_dim,
+                "kv_lora_rank": latent_dim,
+                "weight_k_major": weight.is_contiguous(),
+                "inputs_aligned": aligned,
+            },
+        )
+    except NoKernelFoundError:
+        return None
 
 
 def mla_project_value_prefers_contiguous_weight(

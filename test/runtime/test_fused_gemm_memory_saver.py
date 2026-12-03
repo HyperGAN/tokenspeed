@@ -34,6 +34,8 @@ register_cuda_ci(est_time=30, suite="runtime-1gpu")
 
 @torch.inference_mode()
 def _check_fused_gemm_release() -> None:
+    from tokenspeed_kernel.ops.attention.mla import select_mla_query_fp8_kernel
+    from tokenspeed_kernel.ops.attention.prologue import LatentKVCache, mla_prologue
     from tokenspeed_kernel.ops.gemm import kimi3_latent_projection_add3
 
     from tokenspeed.runtime.utils.torch_memory_saver_adapter import (
@@ -47,9 +49,27 @@ def _check_fused_gemm_release() -> None:
         weight = torch.randn(1024, 1024, device="cuda", dtype=torch.bfloat16)
         prefix = torch.randn_like(x)
         shared = torch.randn_like(x)
-    inputs = (x, weight, prefix, shared)
+        packed_query = torch.randn(5123, 12 * 192, device="cuda", dtype=torch.bfloat16)
+        query_weight = torch.randn(12, 512, 128, device="cuda", dtype=torch.bfloat16)
+        latent = torch.randn(5123, 576, device="cuda", dtype=torch.bfloat16)
+        slots = torch.arange(5123, device="cuda", dtype=torch.int64)
+        query_cache = torch.zeros(
+            5123, 1, 576, device="cuda", dtype=torch.float8_e4m3fn
+        )
+    inputs = (
+        x,
+        weight,
+        prefix,
+        shared,
+        packed_query,
+        query_weight,
+        latent,
+        slots,
+    )
     images = [(tensor.data_ptr(), tensor.cpu()) for tensor in inputs]
-    known_bytes = sum(tensor.numel() * tensor.element_size() for tensor in inputs)
+    known_bytes = sum(
+        tensor.numel() * tensor.element_size() for tensor in (*inputs, query_cache)
+    )
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
 
@@ -57,7 +77,24 @@ def _check_fused_gemm_release() -> None:
         dense = kimi3_latent_projection_add3(
             x[:rows], weight, prefix[:rows], shared[:rows], solution="cute_dsl"
         )
-        return (dense,)
+        projection = select_mla_query_fp8_kernel(packed_query[:rows], query_weight, 64)
+        projected, q_pe = projection(packed_query[:rows], query_weight, 64)
+        query = mla_prologue(
+            projected,
+            q_pe,
+            latent[:rows],
+            expanded=None,
+            rotary=None,
+            cache=LatentKVCache(
+                kv_cache=query_cache,
+                slots=slots[:rows],
+                sanitize=False,
+                write_mask=None,
+            ),
+            solution=None,
+            override=None,
+        ).query
+        return dense, query.float(), query_cache[:rows].float()
 
     def eager(rows: int) -> tuple[torch.Tensor, ...]:
         with torch.cuda.stream(stream):

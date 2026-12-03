@@ -558,8 +558,22 @@ def _check_mla_request(
     """Reject an MLA request any solution would misread; metadata only."""
     if query.dim() != 3:
         raise ValueError(f"query {tuple(query.shape)} is not [tokens, heads, channels]")
-    if query.dtype not in (torch.float16, torch.bfloat16):
-        raise ValueError(f"query is {query.dtype}; the prologue takes fp16 or bf16")
+    prequantized = query.dtype is torch.float8_e4m3fn
+    if query.dtype not in (torch.float16, torch.bfloat16, torch.float8_e4m3fn):
+        raise ValueError(
+            f"query is {query.dtype}; the prologue takes fp16 or bf16, "
+            "or a prepared FP8 NoPE prefix"
+        )
+    if prequantized and (
+        expanded is not None
+        or rotary is not None
+        or cache is None
+        or cache.format is not KVCacheFormat.FP8
+    ):
+        raise ValueError(
+            "An FP8 NoPE query prefix requires absorbed NoPE attention with an FP8 cache; "
+            "other MLA prologues take fp16 or bf16 queries"
+        )
     if q_pe.dim() != 3 or latent_cache.dim() != 2:
         raise ValueError(
             f"q_pe {tuple(q_pe.shape)} and latent_cache {tuple(latent_cache.shape)} are "
@@ -576,7 +590,13 @@ def _check_mla_request(
         raise ValueError(
             f"q_pe {tuple(q_pe.shape)} does not match query {tuple(query.shape)}"
         )
-    if not q_pe.dtype == latent_cache.dtype == query.dtype:
+    if prequantized:
+        if q_pe.dtype != latent_cache.dtype or q_pe.dtype not in (
+            torch.float16,
+            torch.bfloat16,
+        ):
+            raise ValueError("An FP8 NoPE query takes fp16/bf16 RoPE and latent rows")
+    elif not q_pe.dtype == latent_cache.dtype == query.dtype:
         raise ValueError("query, q_pe and latent_cache must share a dtype")
     if any(x.stride(-1) != 1 for x in (query, q_pe, latent_cache)):
         raise ValueError("query, q_pe and latent_cache must be dense channels")

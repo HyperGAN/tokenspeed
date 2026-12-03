@@ -362,8 +362,11 @@ def mla_prologue(
             per-head query that attends expanded keys. For absorbed attention
             with a non-FP8 cache (not planes) its RoPE channels receive the
             rotated ``q_pe``; otherwise the returned query is a fresh tensor.
-        q_pe: Unrotated query RoPE part ``[num_tokens, num_heads, rope_dim]``;
-            it may alias ``query``'s RoPE channels.
+            NoPE with an FP8 cache also accepts an FP8 buffer whose prefix
+            already holds the quantized projection; its tail is filled in place.
+        q_pe: Unrotated query RoPE part ``[num_tokens, num_heads, rope_dim]``
+            in the latent activation dtype; it may alias ``query``'s RoPE
+            channels when their dtypes match.
         latent_cache: ``[num_tokens, kv_lora_rank + rope_dim]`` normalized
             latent followed by the unrotated key RoPE part; absorbed attention
             may rotate it in place.

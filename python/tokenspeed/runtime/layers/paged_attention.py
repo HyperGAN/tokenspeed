@@ -531,6 +531,11 @@ class PagedAttention(nn.Module):
             record_kv_cache=not ctx.forward_mode.is_decode_or_idle(),
         )
 
+    def uses_fp8_latent_cache(self, ctx: ForwardContext, slots: torch.Tensor) -> bool:
+        """Whether this layer's ordinary latent target is tensorwise FP8."""
+        target = ctx.token_to_kv_pool.kv_write_target(self.layer_id, slots, None)
+        return isinstance(target, LatentKVCache) and target.format is KVCacheFormat.FP8
+
     def latent_prologue(
         self,
         query: torch.Tensor,

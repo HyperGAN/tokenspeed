@@ -466,3 +466,41 @@ def composite_mla_prologue(
             value = expanded.value
     _write_latent(cache, k_nope[:rows], k_pe[:rows], enable_pdl)
     return MLAPrologueOutput(query=query, key=key, value=value)
+
+
+@register_kernel(
+    "attention",
+    "mla_prologue",
+    name="composite_fp8_nope_mla_prologue",
+    solution="composite",
+    capability=CapabilityRequirement(vendors=frozenset({"amd", "nvidia"})),
+    signatures=format_signatures(("query",), "dense", {torch.float8_e4m3fn}),
+    priority=Priority.PORTABLE,
+    traits={
+        "expanded": frozenset({False}),
+        "full_write": BOOLS,
+        "kv_format": frozenset({"fp8"}),
+        "kv_convert": BOOLS,
+        "rope_style": frozenset({"none"}),
+        "sanitize": BOOLS,
+        "store": frozenset({True}),
+    },
+)
+def composite_fp8_nope_mla_prologue(
+    *,
+    query: torch.Tensor,
+    q_pe: torch.Tensor,
+    latent_cache: torch.Tensor,
+    expanded: None,
+    rotary: None,
+    cache: LatentKVCache,
+    enable_pdl: bool,
+) -> MLAPrologueOutput:
+    """Finish a projected FP8 NoPE prefix and use the ordinary latent writer."""
+    from tokenspeed_kernel.ops.attention.prologue._triton.mla_nope import complete_query
+
+    query, key = complete_query(query, q_pe, latent_cache, enable_pdl=enable_pdl)
+    rank = latent_cache.shape[-1] - q_pe.shape[-1]
+    rows = cache.slots.numel()
+    _write_latent(cache, key[:rows, :, :rank], key[:rows, :, rank:], enable_pdl)
+    return MLAPrologueOutput(query=query, key=None, value=None)

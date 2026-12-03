@@ -33,10 +33,12 @@ import logging
 
 import torch
 import torch.distributed as dist
+from tokenspeed_kernel._optional import has_optional_package
 from tokenspeed_kernel.platform import (
     ArchVersion,
     CapabilityRequirement,
     current_platform,
+    pdl_enabled,
 )
 from tokenspeed_kernel.registry import Priority, register_kernel
 from tokenspeed_kernel.signature import dense_tensor_format, format_signature
@@ -44,6 +46,60 @@ from tokenspeed_kernel.signature import dense_tensor_format, format_signature
 _LATENT, _VALUE = 512, 128
 
 logger = logging.getLogger(__name__)
+
+
+if current_platform().is_nvidia and has_optional_package(
+    "quack", "quack.epilogue", "quack.epilogue.frontend"
+):
+
+    from tokenspeed_kernel.ops.attention.mla import _FP8_QUERY_MIN_ROWS
+
+    @register_kernel(
+        "attention",
+        "mla_project_query_fp8",
+        name="cute_dsl_mla_project_query_fp8",
+        solution="cute_dsl",
+        capability=CapabilityRequirement(
+            min_arch_version=ArchVersion(10, 3),
+            max_arch_version=ArchVersion(10, 3),
+            vendors=frozenset({"nvidia"}),
+        ),
+        signatures=frozenset(
+            {
+                format_signature(
+                    query=dense_tensor_format(torch.bfloat16),
+                    weight=dense_tensor_format(torch.bfloat16),
+                )
+            }
+        ),
+        priority=Priority.SPECIALIZED,
+        traits={
+            "batch_size_min": frozenset({_FP8_QUERY_MIN_ROWS}),
+            "num_q_heads_min": frozenset({8}),
+            "input_dim": frozenset({128}),
+            "kv_lora_rank": frozenset({512}),
+            "weight_k_major": frozenset({True}),
+            "inputs_aligned": frozenset({True}),
+        },
+    )
+    def cute_dsl_mla_project_query_fp8(
+        query: torch.Tensor, weight: torch.Tensor, rope_dim: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Project packed BF16 query heads into an FP8 NoPE-prefix buffer."""
+        from tokenspeed_kernel.thirdparty.cute_dsl.mla_query_projection import (
+            project_query,
+        )
+
+        tokens = query.shape[0]
+        heads, latent_dim, input_dim = weight.shape
+        query = query.view(tokens, heads, input_dim + rope_dim)
+        q_nope, q_pe = query.split((input_dim, rope_dim), dim=-1)
+        out = torch.empty(
+            (tokens, heads, latent_dim + rope_dim),
+            device=query.device,
+            dtype=torch.float8_e4m3fn,
+        )
+        return project_query(q_nope, weight, out, enable_pdl=pdl_enabled()), q_pe
 
 
 def _addressable(

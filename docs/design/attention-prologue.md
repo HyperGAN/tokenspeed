@@ -12,6 +12,13 @@ may fold that absorption into the Triton solution's launch
 attention is not a `PagedAttention` layer and keeps its own fused steps over
 its own cache groups.
 
+For absorbed NoPE attention with a tensorwise FP8 cache, that projection may
+write its NoPE channels directly in FP8, preserving the materialized BF16
+projection boundary before conversion. The same MLA prologue entry then takes
+that prepared prefix, fills the query's remaining channels from the activation
+dtype and uses the ordinary latent cache writer. Rotary, expanded attention
+and other cache formats continue to take activation-dtype queries.
+
 ## One entry per attention shape
 
 `tokenspeed_kernel.ops.attention.prologue` exposes two operations, dispatched

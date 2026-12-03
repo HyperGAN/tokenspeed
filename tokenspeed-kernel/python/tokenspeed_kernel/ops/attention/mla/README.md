@@ -1,5 +1,19 @@
 # MLA kernels
 
+## FP8 query projection
+
+Large BF16 absorbed-query projections can write an FP8 NoPE prefix directly
+into the final query buffer. Selection currently covers measured SM103
+geometry: at least 4,096 rows, eight heads, 128 input channels and a 512-channel
+latent. Strided token rows are read without copies. The GEMM rounds to BF16
+before FP8 conversion, preserving the separate projection boundary.
+
+The MLA prologue fills the remaining query channels and owns the unchanged
+latent cache write. This format applies to absorbed NoPE attention with a
+tensorwise FP8 cache; bitwise projection plans, head exchanges, query shards
+and other formats retain the existing composition. Row counts and strides do
+not specialize the compiled GEMM.
+
 ## Value projection (`mla_project_value`)
 
 After absorbed MLA attention, each head's `[512]` latent output is projected
