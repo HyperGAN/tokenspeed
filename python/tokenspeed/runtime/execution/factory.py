@@ -338,6 +338,13 @@ def create_model_executor(
             tp_group=model_runner.mapping.attn.tp_group,
         )
 
+    if server_args.particle_slider:
+        from tokenspeed.runtime.models.particle_slider import (
+            configure_particle_slider,
+        )
+
+        configure_particle_slider(server_args)
+
     return ModelExecutor(
         config=config,
         model_runner=model_runner,

@@ -465,6 +465,87 @@ class Qwen4ExpAttentionDecoderLayer(
             attention_output, gate if fuse_output_quant else None
         )
 
+    # ------------------------------------------------------------------
+    # Particle slider (HyperGAN fork). See
+    # runtime/models/particle_slider.py for the math and the
+    # thinking-optional strength model. _particle_prepare runs once per
+    # forward (from forward()) and resolves the per-row strengths; the
+    # two _project_* overrides consume them. The think-state machine
+    # advances only in _particle_prepare, so the hooks cannot
+    # double-step it. When every row's strength is 0 the overrides are
+    # skipped entirely and the base projections run unmodified.
+    # ------------------------------------------------------------------
+
+    def _particle_prepare(
+        self,
+        input_ids: torch.Tensor,
+        ctx: ForwardContext,
+        hidden_states: torch.Tensor,
+    ) -> None:
+        self._particle_s = None
+        if type(self) is not Qwen4ExpAttentionDecoderLayer:
+            # Monokernel subclasses run their own fused body; leave the
+            # slider off there rather than double-applying.
+            return
+        from tokenspeed.runtime.models.particle_slider import (
+            get_particle_slider_runtime,
+        )
+
+        runtime = get_particle_slider_runtime()
+        if not runtime.configured or runtime.target_layer != self.layer_id:
+            return
+        if ctx.forward_mode is not None and ctx.forward_mode.is_idle():
+            return
+        if getattr(ctx, "is_prefill_graph_dummy", False):
+            return
+        if torch.cuda.is_current_stream_capturing():
+            return
+        strengths = runtime.row_strengths(input_ids, int(input_ids.shape[0]))
+        if strengths is None or not any(strengths):
+            return
+        self._particle_s = torch.tensor(
+            strengths, dtype=torch.float32, device=hidden_states.device
+        )
+
+    def _particle_module(self, device: torch.device):
+        from tokenspeed.runtime.models.particle_slider import (
+            get_particle_slider_runtime,
+        )
+
+        return get_particle_slider_runtime().slider_for(device)
+
+    def _project_qkv(
+        self, hidden_states: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        q, k, v, gate = super()._project_qkv(hidden_states)
+        s = getattr(self, "_particle_s", None)
+        if s is None:
+            return q, k, v, gate
+        slider = self._particle_module(hidden_states.device)
+        # Branch 0 emits the fused q|gate delta in the parent's split
+        # layout: (rows, num_heads, 2, head_dim), index 0 = q, 1 = gate.
+        dq = slider.delta(0, hidden_states).to(q.dtype)
+        dq = dq.view(q.shape[0], self.num_heads, 2, self.head_dim)
+        s3 = s.to(q.dtype).view(-1, 1, 1)
+        q = q + s3 * dq[:, :, 0]
+        if gate is not None:
+            gate = gate + s3 * dq[:, :, 1]
+        s2 = s.to(k.dtype).view(-1, 1)
+        k = k + s2 * slider.delta(1, hidden_states).to(k.dtype)
+        v = v + s2.to(v.dtype) * slider.delta(2, hidden_states).to(v.dtype)
+        return q, k, v, gate
+
+    def _project_output(
+        self, x: torch.Tensor, deferred_gate: torch.Tensor | None
+    ) -> torch.Tensor:
+        output = super()._project_output(x, deferred_gate)
+        s = getattr(self, "_particle_s", None)
+        if s is None:
+            return output
+        slider = self._particle_module(x.device)
+        delta = slider.delta(3, x).to(output.dtype)
+        return output + s.to(output.dtype).view(-1, 1) * delta
+
     def forward(
         self,
         positions: torch.Tensor,
@@ -475,6 +556,7 @@ class Qwen4ExpAttentionDecoderLayer(
         **kwargs,
     ):
         del kwargs
+        self._particle_prepare(input_ids, ctx, hidden_states)
         mixed, residuals = self._prepare_attention(
             hidden_states, residual, input_ids, ctx
         )

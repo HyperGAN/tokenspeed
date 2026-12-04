@@ -97,6 +97,13 @@ class SamplingParams(msgspec.Struct, kw_only=True, array_like=True):
     stop_strs: str | list[str] | None = None  # from ``stop``
     stop_str_max_len: int = 0  # set by normalize()
     is_normalized: bool = False  # set by normalize()
+    # Particle slider (HyperGAN fork): per-request strength overrides
+    # for the runtime particle slider; None = server default.
+    # Appended last on purpose: field order is the msgpack wire
+    # contract, and msgspec fills trailing fields from defaults when
+    # a peer sends the shorter pre-fork array.
+    particle_strength: float | None = None
+    particle_thinking_strength: float | None = None
 
     def __post_init__(self) -> None:
         # Runs after msgpack decode too; once normalize() resolved the

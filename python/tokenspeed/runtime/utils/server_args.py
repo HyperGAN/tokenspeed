@@ -682,6 +682,12 @@ class ServerArgs:
     dense_gemm_backend: str = "auto"
     # Online W8A8 for Qwen3.5/Qwen4-Exp attention projections only.
     enable_fp8_attn_proj: bool = False
+    # Particle slider (HyperGAN fork): runtime ParticleGAN slider
+    # artifact applied in the Qwen4-Exp execution plane; see
+    # runtime/models/particle_slider.py.
+    particle_slider: str | None = None
+    particle_slider_strength: float = 1.25
+    particle_slider_thinking_strength: float | None = None
 
     # MoE backend
     moe_backend: str = "auto"
@@ -5128,6 +5134,33 @@ class ServerArgs:
             help="Use online block-FP8 QKV/O and GDN QKVZ/output projections "
             "in the Qwen3.5/Qwen4-Exp target model. GDN BA uses floating precision "
             "and MTP draft projections follow the checkpoint.",
+        )
+        parser.add_argument(
+            "--particle-slider",
+            type=str,
+            default=ServerArgs.particle_slider,
+            help="Path to a ParticleGAN particle slider artifact "
+            "(safetensors, text-vibe-routed-v2) to apply at runtime in "
+            "the Qwen4-Exp execution plane (HyperGAN fork). Unset: no "
+            "slider.",
+        )
+        parser.add_argument(
+            "--particle-slider-strength",
+            type=float,
+            default=ServerArgs.particle_slider_strength,
+            help="Default particle slider strength for response "
+            "positions (HyperGAN fork). Per-request override: the "
+            "particle_strength sampling param.",
+        )
+        parser.add_argument(
+            "--particle-slider-thinking-strength",
+            type=float,
+            default=ServerArgs.particle_slider_thinking_strength,
+            help="Default particle slider strength for thinking "
+            "positions (HyperGAN fork). Unset: follows "
+            "--particle-slider-strength. 0 runs thinking on the pure "
+            "base model while responses keep the slider. Per-request "
+            "override: the particle_thinking_strength sampling param.",
         )
         parser.add_argument(
             "--dense-gemm-backend",

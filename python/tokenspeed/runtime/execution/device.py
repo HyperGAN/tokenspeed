@@ -847,6 +847,17 @@ class DeviceHandle:
             phase_range = torch.profiler.record_function(
                 f"tokenspeed.forward.v1:{json.dumps(metadata, separators=(',', ':'))}"
             )
+        if planned is not None:
+            from tokenspeed.runtime.models.particle_slider import (
+                get_particle_slider_runtime,
+            )
+
+            get_particle_slider_runtime().begin_forward(
+                request_pool_indices=planned.forward_op.request_pool_indices,
+                num_extends=planned.forward_op.num_extends(),
+                input_lengths=planned.forward_op.input_lengths,
+                sampling_params_list=planned.sampling_params_list,
+            )
         with phase_range:
             return self._executor.execute_forward_op(
                 planned.forward_op,
