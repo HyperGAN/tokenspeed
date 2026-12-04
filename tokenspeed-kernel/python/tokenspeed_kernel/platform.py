@@ -603,6 +603,7 @@ def _detect_rocm_platform() -> PlatformInfo:
     arch_map = {
         "gfx950": ArchVersion(9, 5),  # MI350
         "gfx1201": ArchVersion(12, 0),  # RDNA4
+        "gfx1151": ArchVersion(11, 5),  # RDNA 3.5 (Strix Halo, HyperGAN fork)
         "gfx1250": ArchVersion(12, 5),
     }
     try:
